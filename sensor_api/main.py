@@ -1,5 +1,6 @@
 """Sensor API: store sensor readings in memory, query them, and show a dashboard."""
 from html import escape
+from threading import Lock
 from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException
@@ -21,24 +22,32 @@ class Reading(ReadingIn):
 
 
 # In-memory store (R1). next_id gives ids 1, 2, 3, ...
+# Security fix (reviewer finding, check 3): the store is capped at MAX_READINGS so
+# repeated POSTs cannot use up all the server's memory; the oldest reading is dropped.
+MAX_READINGS = 10_000
 readings: list[Reading] = []
 next_id = 1
+store_lock = Lock()  # stops two simultaneous POSTs from getting the same id
 
 
 def clear_store() -> None:
     """Remove all readings and restart ids at 1 (used by the tests)."""
     global next_id
-    readings.clear()
-    next_id = 1
+    with store_lock:
+        readings.clear()
+        next_id = 1
 
 
 @app.post("/readings", status_code=201, response_model=Reading)
 def add_reading(reading: ReadingIn) -> Reading:
     """R1: store a reading and return it with its id."""
     global next_id
-    stored = Reading(id=next_id, **reading.model_dump())
-    readings.append(stored)
-    next_id += 1
+    with store_lock:
+        stored = Reading(id=next_id, **reading.model_dump())
+        readings.append(stored)
+        next_id += 1
+        if len(readings) > MAX_READINGS:
+            del readings[0]
     return stored
 
 
